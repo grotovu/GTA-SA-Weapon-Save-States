@@ -1,0 +1,1134 @@
+{$CLEO .cs}
+{$USE ini}
+{$USE memory}
+
+0000: NOP
+script_name "WepSave"
+
+wait 0
+
+// Configuration and Key Initialization
+0AF0: 10@ = read_int_from_ini_file "cleo\weaponsavestates.ini" section "Settings" key "MainKey"
+if or
+    10@ <= 0
+    10@ > 255
+then
+    10@ = 76 // L
+end
+
+0AF0: 12@ = read_int_from_ini_file "cleo\weaponsavestates.ini" section "Settings" key "LoadKey"
+if or
+    12@ <= 0
+    12@ > 255
+then
+    12@ = 103 // Num 7
+end
+
+0AF0: 11@ = read_int_from_ini_file "cleo\weaponsavestates.ini" section "Settings" key "SaveKey"
+if or
+    11@ <= 0
+    11@ > 255
+then
+    11@ = 104 // Num 8
+end
+
+0AF0: 13@ = read_int_from_ini_file "cleo\weaponsavestates.ini" section "Settings" key "MenuKey"
+if or
+    13@ <= 0
+    13@ > 255
+then
+    13@ = 105 // Num 9
+end
+
+// Allocate Heap Memory
+// 13 slots * 12 bytes (WeaponID, Ammo, ModelID) = 156 bytes
+0AC8: 30@ = allocate_memory_size 156 
+// Allocate 64-byte text scratch buffer for dynamic panel labels
+0AC8: 27@ = allocate_memory_size 64
+
+// Zero out memory to prevent junk reads
+0@ = 0
+:Zero_Mem_Loop
+if
+    0@ < 39 // 39 integers = 156 bytes
+goto_if_false @Zero_Mem_End
+    0085: 3@ = 0@
+    0012: 3@ *= 4
+    0085: 4@ = 30@
+    005A: 4@ += 3@
+    0A8C: write_memory 4@ size 4 value 0 virtual_protect 0
+    000A: 0@ += 1
+    goto @Zero_Mem_Loop
+:Zero_Mem_End
+
+// State Trackers and Baseline Statistics
+31@ = 0
+20@ = 0
+21@ = 0
+26@ = 0  // Tamper Bitmask (Bits 1..13)
+6@ = -1  // Menu Panel Handle (-1 = closed)
+7@ = 0   // Menu Active Page (0 = Primary/Firearms, 1 = Heavy/Special)
+14@ = -1 // Previous Active Row
+15@ = 0  // Current Active Row Index
+
+if
+    $ONMISSION <> 0
+then
+    31@ = 1
+    0652: 21@ = integer_stat 126
+end
+
+:Main_Loop
+wait 0
+if
+    0256: is_player_playing $PLAYER_CHAR
+goto_if_false @Main_Loop
+
+// Auto-Save on Mission Start
+if and
+    $ONMISSION <> 0
+    8039: not 31@ == 1
+then
+    gosub @Save_Weapons
+    0652: 21@ = integer_stat 126
+    31@ = 1
+end
+
+// Mission Completed or Ended: Start Delay Timer
+if and
+    $ONMISSION == 0
+    31@ == 1
+then
+    01BD: 20@ = current_time_in_ms
+    000A: 20@ += 3500
+    31@ = 2
+end
+
+// Post-Mission Delay Elapsed: Inspect Inventory for Alterations
+if
+    31@ == 2
+then
+    01BD: 22@ = current_time_in_ms
+    if
+        002D: 22@ >= 20@
+    then
+        gosub @Check_Weapon_Tampering
+        31@ = 0
+    end
+end
+
+// Hotkey: Save Loadout (L + Num 8)
+if and
+    0AB0: is_key_pressed 10@
+    0AB0: is_key_pressed 11@
+then
+    repeat
+        wait 0
+    until 8AB0: not is_key_pressed 11@
+    gosub @Save_Weapons
+    0ACD: print_string_now "~y~Weapons State Saved!" 2000
+end
+
+// Hotkey: Restore All Weapons (L + Num 7)
+if and
+    0AB0: is_key_pressed 10@
+    0AB0: is_key_pressed 12@
+then
+    repeat
+        wait 0
+    until 8AB0: not is_key_pressed 12@
+    gosub @Load_Weapons
+    0ACD: print_string_now "~g~All Weapons Restored!" 2000
+end
+
+// Hotkey: Interactive Menu (L + Num 9)
+if and
+    0AB0: is_key_pressed 10@
+    0AB0: is_key_pressed 13@
+then
+    :Wait_WM_Hotkeys_Rel
+    wait 50
+    if
+        8256: not is_player_playing $PLAYER_CHAR
+    then
+        goto @Main_Loop
+    end
+    if or
+        0AB0: is_key_pressed 10@
+        0AB0: is_key_pressed 13@
+    then
+        goto @Wait_WM_Hotkeys_Rel
+    end
+
+    gosub @Open_Weapon_Menu
+end
+
+// Typed Commands for Whole Inventory
+if
+    0ADC: test_cheat "STATESAVE"
+then
+    gosub @Save_Weapons
+    0ACD: print_string_now "~y~Weapons State Saved!" 2000
+end
+
+if or
+    0ADC: test_cheat "STATELOAD"
+    0ADC: test_cheat "STATEALL"
+then
+    gosub @Load_Weapons
+    0ACD: print_string_now "~g~All Weapons Restored!" 2000
+end
+
+// Typed Commands for Menu
+if or
+    0ADC: test_cheat "STATEMENU"
+    0ADC: test_cheat "WEPMENU"
+then
+    gosub @Open_Weapon_Menu
+end
+
+// Typed Commands for Individual Slots (1-Based Index)
+if
+    0ADC: test_cheat "STATEFIST"       // Slot 1: Fist / Knuckles
+then
+    0@ = 1
+    gosub @Load_Single_Slot
+    0ACD: print_string_now "~g~Fist / Knuckles Restored!" 2000
+end
+
+if
+    0ADC: test_cheat "STATEMELEE"      // Slot 2: Knife, Shovel, Katana, Bat
+then
+    0@ = 2
+    gosub @Load_Single_Slot
+    0ACD: print_string_now "~g~Melee Weapon Restored!" 2000
+end
+
+if
+    0ADC: test_cheat "STATEPISTOL"     // Slot 3: 9mm, Silenced, Desert Eagle
+then
+    0@ = 3
+    gosub @Load_Single_Slot
+    0ACD: print_string_now "~g~Pistol Restored!" 2000
+end
+
+if
+    0ADC: test_cheat "STATESHOTGUN"    // Slot 4: Pump, Sawn-off, SPAS-12
+then
+    0@ = 4
+    gosub @Load_Single_Slot
+    0ACD: print_string_now "~g~Shotgun Restored!" 2000
+end
+
+if
+    0ADC: test_cheat "STATESMG"        // Slot 5: MP5, Tec-9, Micro-Uzi
+then
+    0@ = 5
+    gosub @Load_Single_Slot
+    0ACD: print_string_now "~g~SMG Restored!" 2000
+end
+
+if
+    0ADC: test_cheat "STATEAUTO"       // Slot 6: AK-47, M4
+then
+    0@ = 6
+    gosub @Load_Single_Slot
+    0ACD: print_string_now "~g~Assault Rifle Restored!" 2000
+end
+
+if
+    0ADC: test_cheat "STATERIFLE"      // Slot 7: Country Rifle, Sniper
+then
+    0@ = 7
+    gosub @Load_Single_Slot
+    0ACD: print_string_now "~g~Rifle Restored!" 2000
+end
+
+if
+    0ADC: test_cheat "STATEHEAVY"      // Slot 8: RPG, Minigun, Flamethrower
+then
+    0@ = 8
+    gosub @Load_Single_Slot
+    0ACD: print_string_now "~g~Heavy Weapon Restored!" 2000
+end
+
+if
+    0ADC: test_cheat "STATETHROW"      // Slot 9: Grenades, Molotovs, Satchels
+then
+    0@ = 9
+    gosub @Load_Single_Slot
+    0ACD: print_string_now "~g~Thrown Weapon Restored!" 2000
+end
+
+if
+    0ADC: test_cheat "STATETOOL"       // Slot 10: Spray Can, Extinguisher, Camera
+then
+    0@ = 10
+    gosub @Load_Single_Slot
+    0ACD: print_string_now "~g~Tool / Item Restored!" 2000
+end
+
+if
+    0ADC: test_cheat "STATEGIFT"       // Slot 11: Flowers, Cane, Dildo
+then
+    0@ = 11
+    gosub @Load_Single_Slot
+    0ACD: print_string_now "~g~Gift Restored!" 2000
+end
+
+if
+    0ADC: test_cheat "STATEGEAR"       // Slot 12: Parachute, Night/Thermal Goggles
+then
+    0@ = 12
+    gosub @Load_Single_Slot
+    0ACD: print_string_now "~g~Special Gear Restored!" 2000
+end
+
+if
+    0ADC: test_cheat "STATEDET"        // Slot 13: Detonator
+then
+    0@ = 13
+    gosub @Load_Single_Slot
+    0ACD: print_string_now "~g~Detonator Restored!" 2000
+end
+
+goto @Main_Loop
+
+
+// ==========================================
+// SUBROUTINE: SAVE ALL WEAPONS TO MEMORY
+// ==========================================
+:Save_Weapons
+0@ = 1 // 1-based loop counter (1 to 13)
+:Save_Weapons_Loop
+if
+    0@ < 14
+goto_if_false @Save_Weapons_End
+    1@ = 0
+    2@ = 0
+    5@ = 0
+    
+    04B8: get_char_weapon_in_slot $PLAYER_ACTOR weapon_slot 0@ weapon_to 1@ ammo_to 2@ model_to 5@
+    
+    // Calculate memory offset ((0@ - 1) * 12) + base
+    0085: 3@ = 0@
+    000E: 3@ -= 1
+    0012: 3@ *= 12
+    0085: 4@ = 30@
+    005A: 4@ += 3@
+    
+    // Write Weapon ID, Ammo, Model ID
+    0A8C: write_memory 4@ size 4 value 1@ virtual_protect 0
+    000A: 4@ += 4
+    0A8C: write_memory 4@ size 4 value 2@ virtual_protect 0
+    000A: 4@ += 4
+    0A8C: write_memory 4@ size 4 value 5@ virtual_protect 0
+    
+    000A: 0@ += 1
+    goto @Save_Weapons_Loop
+
+:Save_Weapons_End
+return
+
+
+// ==========================================
+// SUBROUTINE: LOAD ALL WEAPONS
+// ==========================================
+:Load_Weapons
+0@ = 1 // Loop from 1 to 13
+:Load_Weapons_Loop
+if
+    0@ < 14
+goto_if_false @Load_Weapons_End
+    gosub @Load_Single_Slot
+    000A: 0@ += 1
+    goto @Load_Weapons_Loop
+
+:Load_Weapons_End
+return
+
+
+// ==========================================
+// SUBROUTINE: LOAD A SINGLE SLOT (Slot 1-13 in 0@)
+// ==========================================
+:Load_Single_Slot
+// Calculate memory offset ((0@ - 1) * 12) + base
+0085: 3@ = 0@
+000E: 3@ -= 1
+0012: 3@ *= 12
+0085: 4@ = 30@
+005A: 4@ += 3@
+
+// Read Weapon ID, Ammo, and Model ID
+0A8D: 1@ = read_memory 4@ size 4 virtual_protect 0
+000A: 4@ += 4
+0A8D: 2@ = read_memory 4@ size 4 virtual_protect 0
+000A: 4@ += 4
+0A8D: 5@ = read_memory 4@ size 4 virtual_protect 0
+
+if and
+    1@ >= 1
+    1@ <= 46
+then
+    if
+        5@ > 0
+    then
+        0247: request_model 5@
+        038B: load_requested_models
+        :Load_Single_Model_Wait
+        wait 0
+        if
+            0248: has_model_loaded 5@
+        goto_if_false @Load_Single_Model_Wait
+    end
+    
+    01B2: give_weapon_to_char $PLAYER_ACTOR weapon 1@ ammo 1
+    017B: set_char_ammo $PLAYER_ACTOR weapon 1@ ammo 2@
+    
+    if
+        5@ > 0
+    then
+        0249: mark_model_as_no_longer_needed 5@
+    end
+end
+return
+
+
+// ==========================================
+// SUBROUTINE: CHECK WEAPON TAMPERING POST-MISSION
+// ==========================================
+:Check_Weapon_Tampering
+// Calculate total bullets fired during the mission
+0652: 22@ = integer_stat 126
+0085: 23@ = 22@
+0062: 23@ -= 21@
+// Add 50 round safety buffer for legitimate combat variance
+000A: 23@ += 50
+
+26@ = 0 // Reset tamper bitmask
+0@ = 1  // 1-based loop counter (1 to 13)
+
+:Check_Tamper_Loop
+if
+    0@ < 14
+goto_if_false @Check_Tamper_End
+    // Calculate memory offset ((0@ - 1) * 12) + base
+    0085: 3@ = 0@
+    000E: 3@ -= 1
+    0012: 3@ *= 12
+    0085: 4@ = 30@
+    005A: 4@ += 3@
+    
+    // Read saved Weapon ID and Ammo
+    0A8D: 1@ = read_memory 4@ size 4 virtual_protect 0
+    000A: 4@ += 4
+    0A8D: 2@ = read_memory 4@ size 4 virtual_protect 0
+    
+    // Query current live weapon in slot 0@
+    24@ = 0
+    25@ = 0
+    5@ = 0
+    04B8: get_char_weapon_in_slot $PLAYER_ACTOR weapon_slot 0@ weapon_to 24@ ammo_to 25@ model_to 5@
+    
+    if
+        1@ > 0
+    then
+        if
+            803B: not 1@ == 24@
+        then
+            // Case A1: Slot holds a completely different weapon model
+            if
+                24@ > 0
+            then
+                08BF: set 26@ bit 0@
+            else
+                // Case A2: Weapon is completely gone
+                if or
+                    0@ == 1
+                    0@ == 2
+                    0@ == 11
+                    0@ == 13
+                    001D: 2@ > 23@
+                then
+                    08BF: set 26@ bit 0@
+                end
+            end
+        else
+            // Case B: Same weapon ID, but ammo drained beyond what player fired
+            if
+                001D: 2@ > 25@
+            then
+                0085: 9@ = 2@
+                0062: 9@ -= 25@
+                if
+                    001D: 9@ > 23@
+                then
+                    08BF: set 26@ bit 0@
+                end
+            end
+        end
+    end
+    
+    000A: 0@ += 1
+    goto @Check_Tamper_Loop
+
+:Check_Tamper_End
+if
+    26@ > 0
+then
+    018C: play_sound 1147 at 0.0 0.0 0.0
+    0ACE: show_formatted_text_box "Warning: Weapon loadout altered by mission!~n~Press ~g~L+Num9~w~ for Menu or type ~g~STATEMENU~w~."
+end
+return
+
+
+// ==========================================
+// SUBROUTINE: OPEN & PROCESS WEAPON MENU
+// ==========================================
+:Open_Weapon_Menu
+01B4: set_player $PLAYER_CHAR can_move 0
+03EB: clear_small_messages_only
+018C: play_sound 1058 at 0.0 0.0 0.0
+
+0ADF: add_text_label "WS_TIT" text "Saved Weapon States"
+08D4: 6@ = create_panel_with_title 'WS_TIT' position 29.0 115.0 width 285.0 columns 1 interactive 1 background 1 alignment 0
+
+7@ = 0   // Page 0 (Primary & Firearms)
+15@ = 0  // Active Row
+14@ = -1 // Previous Row
+gosub @Refresh_Weapon_Menu_Text
+
+:Weapon_Menu_Loop
+wait 0
+
+if or
+    8256: not is_player_playing $PLAYER_CHAR
+    016B: fading
+then
+    goto @Close_Weapon_Menu
+end
+
+08D7: 15@ = panel 6@ active_row
+if
+    803B: not 15@ == 14@
+then
+    0085: 14@ = 15@
+end
+
+0085: 16@ = 7@
+000A: 16@ += 1
+0AD1: show_formatted_text_highpriority "~g~Weapon States ~w~[Page %d/2] ~s~[Q/E: Page / SPACE: Restore / ENTER: Close]" time 100 16@
+
+// Next Page (E: key 69)
+if
+    0AB0: is_key_pressed 69
+then
+    :Wait_WM_E_Rel
+    wait 50
+    if
+        0AB0: is_key_pressed 69
+    then
+        goto @Wait_WM_E_Rel
+    end
+
+    if
+        7@ == 0
+    then
+        7@ = 1
+        15@ = 0
+        018C: play_sound 1058 at 0.0 0.0 0.0
+        gosub @Refresh_Weapon_Menu_Text
+    end
+end
+
+// Prev Page (Q: key 81)
+if
+    0AB0: is_key_pressed 81
+then
+    :Wait_WM_Q_Rel
+    wait 50
+    if
+        0AB0: is_key_pressed 81
+    then
+        goto @Wait_WM_Q_Rel
+    end
+
+    if
+        7@ == 1
+    then
+        7@ = 0
+        15@ = 0
+        018C: play_sound 1058 at 0.0 0.0 0.0
+        gosub @Refresh_Weapon_Menu_Text
+    end
+end
+
+// Select / Restore: ONLY SPACE (key 32)
+if
+    0AB0: is_key_pressed 32
+then
+    :Wait_WM_Select_Rel
+    wait 50
+    if
+        0AB0: is_key_pressed 32
+    then
+        goto @Wait_WM_Select_Rel
+    end
+
+    // Global Actions on both pages
+    if
+        15@ == 0 // Restore All Weapons
+    then
+        gosub @Load_Weapons
+        26@ = 0
+        018C: play_sound 1058 at 0.0 0.0 0.0
+        0ACD: print_string_now "~g~All Weapons Restored!" 2000
+        gosub @Refresh_Weapon_Menu_Text
+    end
+
+    if
+        15@ == 1 // Save Current Loadout
+    then
+        gosub @Save_Weapons
+        26@ = 0
+        018C: play_sound 1058 at 0.0 0.0 0.0
+        0ACD: print_string_now "~y~Weapons State Saved!" 2000
+        gosub @Refresh_Weapon_Menu_Text
+    end
+
+    // Page 0 Actions (Slots 1 to 7)
+    if
+        7@ == 0
+    then
+        if and
+            15@ >= 2
+            15@ <= 8
+        then
+            0085: 0@ = 15@
+            000E: 0@ -= 1 // Map row 2..8 to Slot 1..7
+            gosub @Load_Single_Slot
+            08C5: clear 26@ bit 0@
+            018C: play_sound 1052 at 0.0 0.0 0.0
+            0ACD: print_string_now "~g~Weapon Slot Restored!" 1500
+            gosub @Refresh_Weapon_Menu_Text
+        end
+
+        if
+            15@ == 9 // Clear Altered Alerts
+        then
+            26@ = 0
+            018C: play_sound 1057 at 0.0 0.0 0.0
+            gosub @Refresh_Weapon_Menu_Text
+        end
+
+        if
+            15@ == 10 // Next Page
+        then
+            7@ = 1
+            15@ = 0
+            018C: play_sound 1058 at 0.0 0.0 0.0
+            gosub @Refresh_Weapon_Menu_Text
+        end
+
+        if
+            15@ == 11 // Exit Menu
+        then
+            goto @Close_Weapon_Menu
+        end
+    else
+        // Page 1 Actions (Slots 8 to 13)
+        if and
+            15@ >= 2
+            15@ <= 7
+        then
+            0085: 0@ = 15@
+            000A: 0@ += 6 // Map row 2..7 to Slot 8..13
+            gosub @Load_Single_Slot
+            08C5: clear 26@ bit 0@
+            018C: play_sound 1052 at 0.0 0.0 0.0
+            0ACD: print_string_now "~g~Weapon Slot Restored!" 1500
+            gosub @Refresh_Weapon_Menu_Text
+        end
+
+        if
+            15@ == 8 // Manual Tamper Re-scan
+        then
+            gosub @Check_Weapon_Tampering
+            018C: play_sound 1058 at 0.0 0.0 0.0
+            gosub @Refresh_Weapon_Menu_Text
+        end
+
+        if
+            15@ == 9 // Clear Altered Alerts
+        then
+            26@ = 0
+            018C: play_sound 1057 at 0.0 0.0 0.0
+            gosub @Refresh_Weapon_Menu_Text
+        end
+
+        if
+            15@ == 10 // Previous Page
+        then
+            7@ = 0
+            15@ = 0
+            018C: play_sound 1058 at 0.0 0.0 0.0
+            gosub @Refresh_Weapon_Menu_Text
+        end
+
+        if
+            15@ == 11 // Exit Menu
+        then
+            goto @Close_Weapon_Menu
+        end
+    end
+end
+
+// Close Menu: ONLY ENTER (key 13)
+if
+    0AB0: is_key_pressed 13
+then
+    :Wait_WM_Close_Rel
+    wait 50
+    if
+        0AB0: is_key_pressed 13
+    then
+        goto @Wait_WM_Close_Rel
+    end
+    goto @Close_Weapon_Menu
+end
+
+goto @Weapon_Menu_Loop
+
+:Close_Weapon_Menu
+if
+    6@ >= 0
+then
+    08DA: remove_panel 6@
+    6@ = -1
+end
+
+01B4: set_player $PLAYER_CHAR can_move 1
+03EB: clear_small_messages_only
+018C: play_sound 1057 at 0.0 0.0 0.0
+return
+
+
+// ==========================================
+// SUBROUTINE: REFRESH MENU TEXT
+// ==========================================
+:Refresh_Weapon_Menu_Text
+0ADF: add_text_label "WS_0" text "All Weapons: ~g~Restore"
+0ADF: add_text_label "WS_1" text "Current Loadout: ~y~Save"
+
+if
+    7@ == 0
+then
+    0ADF: add_text_label "WS_HDR" text "PRIMARY & FIREARMS"
+
+    8@ = 1
+    gosub @Format_Slot_Row
+    0ADF: add_text_label "WS_2" text 27@
+
+    8@ = 2
+    gosub @Format_Slot_Row
+    0ADF: add_text_label "WS_3" text 27@
+
+    8@ = 3
+    gosub @Format_Slot_Row
+    0ADF: add_text_label "WS_4" text 27@
+
+    8@ = 4
+    gosub @Format_Slot_Row
+    0ADF: add_text_label "WS_5" text 27@
+
+    8@ = 5
+    gosub @Format_Slot_Row
+    0ADF: add_text_label "WS_6" text 27@
+
+    8@ = 6
+    gosub @Format_Slot_Row
+    0ADF: add_text_label "WS_7" text 27@
+
+    8@ = 7
+    gosub @Format_Slot_Row
+    0ADF: add_text_label "WS_8" text 27@
+
+    0ADF: add_text_label "WS_9" text "Altered Alerts: ~y~Clear"
+    0ADF: add_text_label "WS_10" text "Next Page -> [Press E]"
+    0ADF: add_text_label "WS_11" text "Exit Menu"
+else
+    0ADF: add_text_label "WS_HDR" text "HEAVY & SPECIAL"
+
+    8@ = 8
+    gosub @Format_Slot_Row
+    0ADF: add_text_label "WS_2" text 27@
+
+    8@ = 9
+    gosub @Format_Slot_Row
+    0ADF: add_text_label "WS_3" text 27@
+
+    8@ = 10
+    gosub @Format_Slot_Row
+    0ADF: add_text_label "WS_4" text 27@
+
+    8@ = 11
+    gosub @Format_Slot_Row
+    0ADF: add_text_label "WS_5" text 27@
+
+    8@ = 12
+    gosub @Format_Slot_Row
+    0ADF: add_text_label "WS_6" text 27@
+
+    8@ = 13
+    gosub @Format_Slot_Row
+    0ADF: add_text_label "WS_7" text 27@
+
+    0ADF: add_text_label "WS_8" text "Re-Scan Tampering"
+    0ADF: add_text_label "WS_9" text "Altered Alerts: ~y~Clear"
+    0ADF: add_text_label "WS_10" text "<- Prev Page [Press Q]"
+    0ADF: add_text_label "WS_11" text "Exit Menu"
+end
+
+08DB: set_panel 6@ column 0 header 'WS_HDR' data 'WS_0' 'WS_1' 'WS_2' 'WS_3' 'WS_4' 'WS_5' 'WS_6' 'WS_7' 'WS_8' 'WS_9' 'WS_10' 'WS_11'
+090E: set_panel 6@ active_row 15@
+return
+
+
+// ==========================================
+// SUBROUTINE: FORMAT DYNAMIC SLOT ROW
+// 8@ = Slot ID (1..13)
+// ==========================================
+:Format_Slot_Row
+// Calculate memory offset ((8@ - 1) * 12) + base
+0085: 3@ = 8@
+000E: 3@ -= 1
+0012: 3@ *= 12
+0085: 4@ = 30@
+005A: 4@ += 3@
+
+// Read saved Weapon ID and Ammo
+0A8D: 1@ = read_memory 4@ size 4 virtual_protect 0
+000A: 4@ += 4
+0A8D: 2@ = read_memory 4@ size 4 virtual_protect 0
+
+16@ = 0
+if
+    08B9: test 26@ bit 8@
+then
+    16@ = 1
+end
+
+// Page 0 Slots (1..7)
+if
+    8@ == 1
+then
+    if
+        16@ == 1
+    then
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Fist / Knuckles: %d ~r~[!] [ALTERED]" 2@
+        else
+            0AD3: string_format 27@ "Fist / Knuckles: Empty ~r~[!] [ALTERED]"
+        end
+    else
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Fist / Knuckles: %d" 2@
+        else
+            0AD3: string_format 27@ "Fist / Knuckles: Empty"
+        end
+    end
+end
+
+if
+    8@ == 2
+then
+    if
+        16@ == 1
+    then
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Melee Weapon: %d ~r~[!] [ALTERED]" 2@
+        else
+            0AD3: string_format 27@ "Melee Weapon: Empty ~r~[!] [ALTERED]"
+        end
+    else
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Melee Weapon: %d" 2@
+        else
+            0AD3: string_format 27@ "Melee Weapon: Empty"
+        end
+    end
+end
+
+if
+    8@ == 3
+then
+    if
+        16@ == 1
+    then
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Handgun: %d ~r~[!] [ALTERED]" 2@
+        else
+            0AD3: string_format 27@ "Handgun: Empty ~r~[!] [ALTERED]"
+        end
+    else
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Handgun: %d" 2@
+        else
+            0AD3: string_format 27@ "Handgun: Empty"
+        end
+    end
+end
+
+if
+    8@ == 4
+then
+    if
+        16@ == 1
+    then
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Shotgun: %d ~r~[!] [ALTERED]" 2@
+        else
+            0AD3: string_format 27@ "Shotgun: Empty ~r~[!] [ALTERED]"
+        end
+    else
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Shotgun: %d" 2@
+        else
+            0AD3: string_format 27@ "Shotgun: Empty"
+        end
+    end
+end
+
+if
+    8@ == 5
+then
+    if
+        16@ == 1
+    then
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Submachine Gun: %d ~r~[!] [ALTERED]" 2@
+        else
+            0AD3: string_format 27@ "Submachine Gun: Empty ~r~[!] [ALTERED]"
+        end
+    else
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Submachine Gun: %d" 2@
+        else
+            0AD3: string_format 27@ "Submachine Gun: Empty"
+        end
+    end
+end
+
+if
+    8@ == 6
+then
+    if
+        16@ == 1
+    then
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Assault Rifle: %d ~r~[!] [ALTERED]" 2@
+        else
+            0AD3: string_format 27@ "Assault Rifle: Empty ~r~[!] [ALTERED]"
+        end
+    else
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Assault Rifle: %d" 2@
+        else
+            0AD3: string_format 27@ "Assault Rifle: Empty"
+        end
+    end
+end
+
+if
+    8@ == 7
+then
+    if
+        16@ == 1
+    then
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Rifle / Sniper: %d ~r~[!] [ALTERED]" 2@
+        else
+            0AD3: string_format 27@ "Rifle / Sniper: Empty ~r~[!] [ALTERED]"
+        end
+    else
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Rifle / Sniper: %d" 2@
+        else
+            0AD3: string_format 27@ "Rifle / Sniper: Empty"
+        end
+    end
+end
+
+// Page 1 Slots (8..13)
+if
+    8@ == 8
+then
+    if
+        16@ == 1
+    then
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Heavy Weapon: %d ~r~[!] [ALTERED]" 2@
+        else
+            0AD3: string_format 27@ "Heavy Weapon: Empty ~r~[!] [ALTERED]"
+        end
+    else
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Heavy Weapon: %d" 2@
+        else
+            0AD3: string_format 27@ "Heavy Weapon: Empty"
+        end
+    end
+end
+
+if
+    8@ == 9
+then
+    if
+        16@ == 1
+    then
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Thrown Weapon: %d ~r~[!] [ALTERED]" 2@
+        else
+            0AD3: string_format 27@ "Thrown Weapon: Empty ~r~[!] [ALTERED]"
+        end
+    else
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Thrown Weapon: %d" 2@
+        else
+            0AD3: string_format 27@ "Thrown Weapon: Empty"
+        end
+    end
+end
+
+if
+    8@ == 10
+then
+    if
+        16@ == 1
+    then
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Tool / Item: %d ~r~[!] [ALTERED]" 2@
+        else
+            0AD3: string_format 27@ "Tool / Item: Empty ~r~[!] [ALTERED]"
+        end
+    else
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Tool / Item: %d" 2@
+        else
+            0AD3: string_format 27@ "Tool / Item: Empty"
+        end
+    end
+end
+
+if
+    8@ == 11
+then
+    if
+        16@ == 1
+    then
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Gift Item: %d ~r~[!] [ALTERED]" 2@
+        else
+            0AD3: string_format 27@ "Gift Item: Empty ~r~[!] [ALTERED]"
+        end
+    else
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Gift Item: %d" 2@
+        else
+            0AD3: string_format 27@ "Gift Item: Empty"
+        end
+    end
+end
+
+if
+    8@ == 12
+then
+    if
+        16@ == 1
+    then
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Special Gear: %d ~r~[!] [ALTERED]" 2@
+        else
+            0AD3: string_format 27@ "Special Gear: Empty ~r~[!] [ALTERED]"
+        end
+    else
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Special Gear: %d" 2@
+        else
+            0AD3: string_format 27@ "Special Gear: Empty"
+        end
+    end
+end
+
+if
+    8@ == 13
+then
+    if
+        16@ == 1
+    then
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Satchel Detonator: %d ~r~[!] [ALTERED]" 2@
+        else
+            0AD3: string_format 27@ "Satchel Detonator: Empty ~r~[!] [ALTERED]"
+        end
+    else
+        if
+            1@ > 0
+        then
+            0AD3: string_format 27@ "Satchel Detonator: %d" 2@
+        else
+            0AD3: string_format 27@ "Satchel Detonator: Empty"
+        end
+    end
+end
+return

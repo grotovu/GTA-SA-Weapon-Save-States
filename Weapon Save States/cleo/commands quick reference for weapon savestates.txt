@@ -1,0 +1,52 @@
+========================================================================
+           WEAPON SAVE STATES - COMMAND QUICK REFERENCE
+========================================================================
+
+HOTKEYS (Default - Configurable in cleo\weaponsavestates.ini)
+------------------------------------------------------------------------
+  L + Num 7     Restore all 13 saved weapon slots  
+  L + Num 8     Save current loadout across all 13 slots
+  L + Num 9     Open Saved Weapon States menu
+
+MENU CONTROLS
+------------------------------------------------------------------------
+  Q / E         Switch page (Page 1: Primary / Page 2: Heavy & Special)
+  SPACE         Select / Restore highlighted option or slot
+  ENTER         Close menu
+
+GLOBAL TYPED COMMANDS
+------------------------------------------------------------------------
+  STATESAVE     Save current loadout across all 13 slots
+  STATELOAD     Restore all 13 saved weapon slots
+  STATEALL      Restore all 13 saved weapon slots (alias for STATELOAD)
+  STATEMENU     Open Saved Weapon States menu
+  WEPMENU       Open Saved Weapon States menu (alias for STATEMENU)
+
+INDIVIDUAL SLOT TYPED COMMANDS
+------------------------------------------------------------------------
+  Slot   Command        Weapons Covered
+  -----  -------------  ------------------------------------------------
+  1      STATEFIST      Unarmed, Brass Knuckles
+  2      STATEMELEE     Knife, Shovel, Katana, Baseball Bat, etc.
+  3      STATEPISTOL    9mm, Silenced 9mm, Desert Eagle
+  4      STATESHOTGUN   Pump Shotgun, Sawn-Off Shotgun, SPAS-12
+  5      STATESMG       Tec-9, Micro-Uzi, MP5
+  6      STATEAUTO      AK-47, M4
+  7      STATERIFLE     Country Rifle, Sniper Rifle
+  8      STATEHEAVY     RPG, Heat-Seeking RPG, Flamethrower, Minigun
+  9      STATETHROW     Grenades, Molotovs, Satchel Charges, Tear Gas
+  10     STATETOOL      Spray Can, Fire Extinguisher, Camera
+  11     STATEGIFT      Flowers, Cane, Dildo
+  12     STATEGEAR      Parachute, Night Vision, Thermal Goggles
+  13     STATEDET       Satchel Bomb Detonator
+
+POST-MISSION AUTO-SAVE & ALERTS
+------------------------------------------------------------------------
+  - Loadout is auto-saved whenever a mission starts.
+  - 3.5 seconds after a mission ends, slots are checked for tampering.
+  - If a weapon was swapped, stripped, or drained far past the bullets
+    you actually fired, you'll hear an alert and see a warning message.
+  - Open the menu (L + Num 9 or STATEMENU) to see slots marked with
+    [!] [ALTERED] and restore individual slots or the whole loadout.
+  - Unchanged slots can still be restored from the menu at any time.
+========================================================================
